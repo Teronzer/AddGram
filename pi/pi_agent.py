@@ -17,6 +17,7 @@ The web page can also ask for a photo right now (TEMPORARY test button,
 import argparse
 import io
 import itertools
+import traceback
 import os
 import time
 from collections import deque
@@ -43,15 +44,41 @@ def capture_jpeg():
     """Take one JPEG. The camera is opened once and reused
     (opening a new Picamera2 every time fails with 'camera busy')."""
     global _camera
-    from picamera2 import Picamera2
     if _camera is None:
-        _camera = Picamera2()
-        _camera.configure(_camera.create_still_configuration(main={"size": (1280, 960)}))
-        _camera.start()
+        from picamera2 import Picamera2
+        camera = Picamera2()
+        try:
+            camera.configure(camera.create_still_configuration(main={"size": (1280, 960)}))
+            camera.start()
+        except Exception:
+            # Don't keep a half-opened camera: every later photo would fail
+            # with it. Close it so the next attempt starts clean.
+            camera.close()
+            raise
+        _camera = camera
         time.sleep(1.5)  # auto-exposure settle, only on first use
     stream = io.BytesIO()
-    _camera.capture_file(stream, format="jpeg")
+    try:
+        _camera.capture_file(stream, format="jpeg")
+    except Exception:
+        close_camera()  # reopen on the next photo instead of failing forever
+        raise
     return stream.getvalue()
+
+
+def check_camera():
+    """Open the camera at startup so a problem shows up right away
+    (and the first photo is fast), not only when a photo is needed."""
+    try:
+        size_kb = len(capture_jpeg()) // 1024
+        print(f"Camera OK (test photo {size_kb} KB).")
+        return True
+    except Exception as exc:
+        print(f"CAMERA NOT WORKING: {type(exc).__name__}: {exc}")
+        traceback.print_exc()
+        print("  Photos will be retried when needed. Check the ribbon cable and\n"
+              "  run `rpicam-still -o test.jpg` (or `libcamera-still`) to test it.")
+        return False
 
 
 def fake_jpeg(weight):
@@ -65,9 +92,14 @@ def fake_jpeg(weight):
 
 
 def close_camera():
+    global _camera
     if _camera is not None:
-        _camera.stop()
-        _camera.close()
+        try:
+            _camera.stop()
+            _camera.close()
+        except Exception as exc:
+            print("Closing the camera failed:", exc)
+        _camera = None
 
 
 # ---------------------------------------------------------------- backend
@@ -99,6 +131,15 @@ def send_photo_only(total_g, image_bytes):
     )
     response.raise_for_status()
     print("Photo saved on backend (no meal entry).")
+
+
+def report_photo_status(message, failed=False):
+    """TEMPORARY: tell the web page what happened to a requested photo."""
+    try:
+        requests.post(f"{BACKEND_URL}/photo/status",
+                      json={"message": message, "failed": failed}, timeout=3)
+    except requests.RequestException as exc:
+        print("Could not report photo status:", exc)
 
 
 def send_live_weight(weight_g):
@@ -218,8 +259,13 @@ def take_manual_photo(guard, weight, capture, weights_valid):
     portion = guard.manual_portion(weight) if weights_valid else None
     shown = f"{weight:.1f} g" if weight is not None else "unknown"
     print(f"Photo requested from web page (scale total {shown}) -> taking photo")
+    step = "taking the photo"
     try:
+        started = time.monotonic()
         image = capture(weight)
+        print(f"Photo taken ({len(image) // 1024} KB, {time.monotonic() - started:.1f} s), uploading...")
+        report_photo_status("Photo taken, uploading it...")
+        step = "uploading the photo"
         if portion is None:
             send_photo_only(weight if weights_valid else None, image)
         else:
@@ -227,7 +273,9 @@ def take_manual_photo(guard, weight, capture, weights_valid):
             send_measurement(portion, weight, image, source="pi-manual")
             guard.portion_logged(weight)
     except Exception as exc:
-        print("Manual photo failed:", exc)
+        print(f"Manual photo failed while {step}: {type(exc).__name__}: {exc}")
+        traceback.print_exc()
+        report_photo_status(f"Pi failed while {step}: {type(exc).__name__}: {exc}", failed=True)
 
 
 # ---------------------------------------------------------------- main loop
@@ -254,6 +302,8 @@ def main():
         use_camera = False
 
     print(f"Backend: {BACKEND_URL}")
+    if camera_present and not args.simulate:
+        check_camera()
     tare_with_retry(sensor, not_ready_error)
 
     guard = PhotoGuard()
@@ -306,6 +356,8 @@ def main():
                     take_manual_photo(guard, weight, capture, sensor.CALIBRATED)
                 else:
                     print("Photo requested, but the camera is off (--no-camera).")
+                    report_photo_status("The Pi was started with --no-camera, so it can't take photos.",
+                                        failed=True)
 
             # Keep a steady 1 s period regardless of how long the read took.
             time.sleep(max(0.0, POLL_SECONDS - (time.monotonic() - loop_start)))
