@@ -61,7 +61,7 @@ The startup code creates three tables:
 - `meals`: a meal/session
 - `meal_items`: confirmed portions added to a meal
 
-Edit `data/foods.csv`. For every food the model can recognize, `food_id` must be exactly the YOLO class name (the dataset folder name, e.g. `sweet_potato`). Put the food state (`raw`, `cooked`, `dry`...) in the `state` column. Nutrition values are per 100 g. Foods whose `food_id` is not a model class can still be picked by hand. Then restart the backend, or run:
+Edit `data/foods.csv`. For every food the model can recognize, `food_id` must be exactly the YOLO class name (the dataset folder name, e.g. `sweet_potato`). Put the food state (`raw`, `dry`, `as sold`...; the MVP uses raw values only) in the `state` column. Nutrition values are per 100 g. Foods whose `food_id` is not a model class can still be picked by hand. Then restart the backend, or run:
 
 ```bash
 python scripts/import_foods.py
