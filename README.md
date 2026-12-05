@@ -61,13 +61,13 @@ The startup code creates three tables:
 - `meals`: a meal/session
 - `meal_items`: confirmed portions added to a meal
 
-Edit `data/foods.csv`. Keep `class_name` exactly the same as the corresponding YOLO class folder name. Nutrition values must be per 100 g and the food state must be explicit (e.g. `rice_cooked`, not just `rice`). Then run:
+Edit `data/foods.csv`. For every food the model can recognize, `food_id` must be exactly the YOLO class name (the dataset folder name, e.g. `sweet_potato`). Put the food state (`raw`, `dry`, `as sold`...; the MVP uses raw values only) in the `state` column. Nutrition values are per 100 g. Foods whose `food_id` is not a model class can still be picked by hand. Then restart the backend, or run:
 
 ```bash
 python scripts/import_foods.py
 ```
 
-The backend also imports the CSV automatically on startup when the foods table is empty (for example right after a fresh clone). Rerun the importer after editing the CSV; it updates matching food rows. Do not mix raw and cooked nutrition values. Verify every value against its cited source (e.g. USDA FoodData Central) before relying on it.
+The backend loads the CSV on every startup: it adds new foods, updates changed ones and removes foods no longer in the CSV (unless a logged meal still uses them). Do not mix raw and cooked nutrition values. Verify every value against its cited source (e.g. USDA FoodData Central) before relying on it.
 
 ## 5. Start the backend
 
@@ -164,7 +164,7 @@ If your installed Ultralytics version does not recognise the model name, update 
 
 ## 7. Connect the trained model to the backend
 
-The backend looks for `backend/models/best.pt`. Set the optional environment variable `ADDGRAM_MODEL` to another path if needed.
+The trained model is committed at `backend/models/best.pt` (classes: banana, carrot, egg, minced_beef, onion, orange, penne, rice, shrimp, sweet_potato, tomato). On startup the backend prints the classes it loaded. To use a newly trained model, replace that file and add any new class names to `data/foods.csv`. Set the optional environment variable `ADDGRAM_MODEL` to use another path.
 
 When a Pi image arrives:
 1. `/measurement` saves the image temporarily.

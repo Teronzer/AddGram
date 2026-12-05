@@ -1,7 +1,10 @@
 """Load data/foods.csv into the foods table.
 
-Used by scripts/import_foods.py and, automatically, by the backend on
-startup when the foods table is empty (e.g. right after a fresh clone).
+The backend runs this on every startup, so editing the CSV and restarting
+the backend is enough. scripts/import_foods.py does the same by hand.
+
+food_id must be exactly the YOLO class name (the dataset folder name) for
+foods the model can recognize. Other rows can only be picked by hand.
 """
 
 import csv
@@ -14,6 +17,7 @@ REQUIRED_COLUMNS = {"food_id", "name", "calories", "protein", "carbs", "fat"}
 
 
 def get_state(food_id):
+    """Fallback when the CSV has no state column (older CSV files)."""
     food_id = food_id.lower()
     if "raw" in food_id:
         return "raw"
@@ -27,9 +31,12 @@ def get_state(food_id):
 
 
 def import_foods(csv_path=CSV_PATH):
-    """Insert or update every food in the CSV. Returns the number imported."""
+    """Insert or update every food in the CSV, and remove foods that are no
+    longer in it (unless a logged meal still uses them).
+    Returns the number imported."""
     init_db()
     imported = 0
+    seen = []
     with Path(csv_path).open(newline="", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
         if not REQUIRED_COLUMNS.issubset(reader.fieldnames or []):
@@ -58,18 +65,26 @@ def import_foods(csv_path=CSV_PATH):
                         source = excluded.source,
                         source_id = excluded.source_id
                 """, (
-                    food_id, name, get_state(food_id),
+                    food_id, name,
+                    (row.get("state") or "").strip() or get_state(food_id),
                     float(row["calories"]), float(row["protein"]),
                     float(row["carbs"]), float(row["fat"]),
                     "custom_csv", food_id,
                 ))
                 imported += 1
+                seen.append(food_id)
+
+            if seen:
+                marks = ",".join("?" * len(seen))
+                conn.execute(f"""
+                    DELETE FROM foods
+                    WHERE class_name NOT IN ({marks})
+                      AND id NOT IN (SELECT food_id FROM meal_items)
+                """, seen)
     return imported
 
 
-def import_if_empty():
-    with connect() as conn:
-        count = conn.execute("SELECT COUNT(*) FROM foods").fetchone()[0]
-    if count == 0:
-        n = import_foods()
-        print(f"Foods table was empty: imported {n} foods from {CSV_PATH.name}")
+def sync_foods():
+    """Called on backend startup: keep the foods table in step with the CSV."""
+    n = import_foods()
+    print(f"Loaded {n} foods from {CSV_PATH.name}")
