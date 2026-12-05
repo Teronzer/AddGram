@@ -202,8 +202,41 @@ async def photo_only(
 @app.post("/photo/take")
 def take_photo():
     with connect() as c:
-        c.execute("UPDATE app_state SET value='photo' WHERE key='pending_command'")
+        c.execute("INSERT OR REPLACE INTO app_state(key, value) VALUES('pending_command', 'photo')")
+    set_photo_status("Waiting for the Pi to pick up the request...")
     return {"queued": True, "command": "photo"}
+
+
+class PhotoStatus(BaseModel):
+    message: str
+    failed: bool = False  # True: the photo will not come, re-enable the button
+
+
+def set_photo_status(message: str, failed: bool = False):
+    """TEMPORARY: progress of the "Take photo now" request, shown under the button."""
+    import json
+    import time
+    with connect() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO app_state(key, value) VALUES('photo_status', ?)",
+            (json.dumps({"message": message, "failed": failed, "ts": time.time()}),)
+        )
+
+
+def photo_status_info():
+    import json
+    with connect() as c:
+        row = c.execute("SELECT value FROM app_state WHERE key='photo_status'").fetchone()
+    return json.loads(row["value"]) if row and row["value"] else None
+
+
+@app.post("/photo/status")
+def photo_status(req: PhotoStatus):
+    """TEMPORARY: the Pi reports what happened to a requested photo
+    (taking it, uploaded, or the exact error), so the page can show it."""
+    print("Pi photo status:", req.message)
+    set_photo_status(req.message[:500], req.failed)
+    return {"ok": True}
 
 
 @app.post("/measurement")
@@ -269,7 +302,8 @@ def latest():
         cmd = c.execute("SELECT value FROM app_state WHERE key='pending_command'").fetchone()
     return {"result": json.loads(row["value"]) if row and row["value"] else None,
             "pending_command": cmd["value"] if cmd else "",
-            "photo": latest_photo_info()}
+            "photo": latest_photo_info(),
+            "photo_status": photo_status_info()}
 
 @app.post("/select")
 def select_food(req: SelectFoodRequest):
@@ -353,7 +387,7 @@ def remove_meal_item(item_id: int):
 @app.post("/tare")
 def tare():
     with connect() as c:
-        c.execute("UPDATE app_state SET value='tare' WHERE key='pending_command'")
+        c.execute("INSERT OR REPLACE INTO app_state(key, value) VALUES('pending_command', 'tare')")
     return {"queued": True, "command": "tare"}
 
 @app.get("/command")
@@ -363,4 +397,6 @@ def command():
         value = row["value"] if row else ""
         if value:
             c.execute("UPDATE app_state SET value='' WHERE key='pending_command'")
+    if value == "photo":
+        set_photo_status("The Pi got the request and is taking the photo...")
     return {"command": value or ""}

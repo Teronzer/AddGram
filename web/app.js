@@ -10,6 +10,7 @@ let lastResultJson = null;  // last /latest result already shown
 let liveWeight = null;
 let shownPhotoUrl = null;
 let photoRequestedAt = null;  // TEMPORARY: for the "Take photo now" button
+let photoStatusTs = null;     // TEMPORARY: last Pi status shown under that button
 
 const PHOTO_SOURCES = {
   "pi-auto": "taken automatically by the scale",
@@ -205,14 +206,27 @@ async function refresh() {
       displayResult(data.result);
     }
 
+    // TEMPORARY: show what the Pi says about the requested photo.
+    const status = data.photo_status;
+    if (photoRequestedAt !== null && status && status.ts !== photoStatusTs) {
+      photoStatusTs = status.ts;
+      $("takePhotoStatus").textContent = status.message;
+      if (status.failed) {
+        photoRequestedAt = null;
+        $("takePhoto").disabled = false;
+      }
+    }
+
     showScalePhoto(data.photo);
 
     // TEMPORARY: give up waiting if the Pi never answered.
-    if (photoRequestedAt !== null && Date.now() - photoRequestedAt > 20000) {
+    if (photoRequestedAt !== null && Date.now() - photoRequestedAt > 30000) {
       photoRequestedAt = null;
       $("takePhoto").disabled = false;
-      $("takePhotoStatus").textContent =
-        "No photo arrived. Is pi_agent.py running with the camera on?";
+      const pickedUp = status && !status.message.startsWith("Waiting");
+      $("takePhotoStatus").textContent = pickedUp
+        ? "The Pi took the request but no photo arrived. Look at the Pi terminal for the error."
+        : "The Pi never picked up the request. Is pi_agent.py running and is the live weight connected?";
     }
 
   } catch (error) {
