@@ -24,6 +24,8 @@ function showScalePhoto(photo) {
 
   $("scalePhoto").src = photo.url;
   $("scalePhoto").hidden = false;
+  $("identifyScalePhoto").hidden = false;
+  $("identifyScaleStatus").textContent = "";
 
   const time = new Date(photo.ts * 1000).toLocaleTimeString();
   const parts = [time, PHOTO_SOURCES[photo.source] || photo.source];
@@ -85,68 +87,122 @@ async function loadFoods() {
 }
 
 
+// Weight used for the calories: typed/"Update weight" > the portion logged
+// with the photo > the live scale weight (photo taken without a portion).
+function effectiveWeight(result) {
+  if (manualWeight !== null) return manualWeight;
+  const logged = Number(result?.weight_g);
+  if (logged > 0) return logged;
+  return liveWeight !== null && liveWeight >= 5 ? liveWeight : null;
+}
+
+function nutritionFor(food, weight) {
+  if (!food) return null;
+  if (food.per_100g && weight > 0) {
+    const f = weight / 100;
+    const p = food.per_100g;
+    return { kcal: p.kcal * f, protein_g: p.protein_g * f,
+             carbs_g: p.carbs_g * f, fat_g: p.fat_g * f };
+  }
+  return food.nutrition || null;  // older results without per_100g
+}
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
+}
+
+// Top guesses as buttons: "Banana (raw) · 87% · 105 kcal". Tap one to use it.
+function renderGuesses(target, result, weight) {
+  const predictions = result?.predictions || [];
+  const chosen = result?.selected_class || predictions[0]?.class_name;
+  target.innerHTML = predictions.map(p => {
+    const n = nutritionFor(p, weight);
+    const kcal = n
+      ? `${Math.round(n.kcal)} kcal`
+      : p.per_100g ? `${Math.round(p.per_100g.kcal)} kcal / 100 g` : "";
+    return `<button class="guess${p.class_name === chosen ? " selected" : ""}"
+                    data-class="${escapeHtml(p.class_name)}">
+              <span>${escapeHtml(p.display_name)} (${escapeHtml(p.state)})
+                · ${(p.confidence * 100).toFixed(0)}%</span>
+              <b>${kcal}</b>
+            </button>`;
+  }).join("");
+  target.querySelectorAll(".guess").forEach(button => {
+    button.onclick = () => chooseFood(button.dataset.class);
+  });
+}
+
 function displayResult(result) {
   current = result;
+  const weight = effectiveWeight(result);
 
-  // Remember the original weight used for the nutrition calculation.
-  const originalWeight = Number(result.weight_g);
-
-  $("weight").textContent =
-    manualWeight !== null
-      ? manualWeight.toFixed(1)
-      : (result.weight_g ?? "—");
+  $("weight").textContent = weight !== null ? weight.toFixed(1) : "—";
 
   // Portion = food added for this item; total = everything on the scale.
   const total = Number(result.total_weight_g);
+  const logged = Number(result.weight_g);
   $("totalWeight").textContent =
-    Number.isFinite(total) && total > 0 && total !== originalWeight
+    Number.isFinite(total) && total > 0 && logged > 0 && total !== logged
       ? `Added on top of other food. Scale total: ${total.toFixed(1)} g`
       : "";
 
-  // Apply the manually entered weight.
-  if (manualWeight !== null) {
-    current.weight_g = manualWeight;
-  }
-
-  const selected = result.selected_food;
-  const best = result.predictions?.[0];
+  const predictions = result.predictions || [];
+  const best = predictions[0];
+  const selected = result.selected_food
+    ? { ...result.selected_food,
+        ...(predictions.find(p => p.class_name === result.selected_class) || {}) }
+    : best;
 
   $("foodName").textContent = selected
     ? `${selected.display_name} (${selected.state})`
-    : best
-      ? `${best.display_name} (${best.state})`
-      : "No food recognised. Please select manually.";
+    : "No food recognised. Please select manually.";
 
   $("confidence").textContent = best
     ? `Recognition confidence: ${(best.confidence * 100).toFixed(1)}%`
     : "";
 
-  let nutrition = selected?.nutrition || best?.nutrition;
-
-  // Recalculate nutrition if the user entered a manual weight.
-  if (nutrition && manualWeight !== null && originalWeight > 0) {
-    const factor = manualWeight / originalWeight;
-
-    nutrition = {
-      kcal: nutrition.kcal * factor,
-      protein_g: nutrition.protein_g * factor,
-      carbs_g: nutrition.carbs_g * factor,
-      fat_g: nutrition.fat_g * factor
-    };
+  if (selected && !(Number(result.weight_g) > 0) && manualWeight === null) {
+    $("hint").textContent = weight === null
+      ? "Photo has no weight yet: put the food on the scale or enter a weight to see calories."
+      : "Calories use the live scale weight.";
   }
 
-  $("nutrition").innerHTML = macroCards(nutrition);
+  $("nutrition").innerHTML = macroCards(weight !== null ? nutritionFor(selected, weight) : null);
 
-  $("add").disabled = !(
-    result.selected_class || best?.class_name
-  );
+  renderGuesses($("guesses"), result, weight);
+  // Pi photos also show their guesses right under the photo.
+  const fromScale = String(result.source || "").startsWith("pi");
+  if (fromScale) renderGuesses($("scaleGuesses"), result, weight);
+  else $("scaleGuesses").innerHTML = "";
 
-  if (!$("foodSelect").value) {
-    if (result.selected_class) {
-      $("foodSelect").value = result.selected_class;
-    } else if (best?.class_name) {
-      $("foodSelect").value = best.class_name;
-    }
+  $("add").disabled = !(selected?.class_name || result.selected_class) || weight === null;
+
+  const chosen = result.selected_class || best?.class_name;
+  if (chosen) $("foodSelect").value = chosen;
+}
+
+// Pick a food (from a guess or the list) for the current weight.
+async function chooseFood(className) {
+  const weight = effectiveWeight(current);
+  if (!(weight > 0)) {
+    $("uploadStatus").textContent =
+      "Set a weight first: put food on the scale or enter it manually.";
+    return;
+  }
+  try {
+    const result = await api("/select", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ class_name: className, weight_g: weight })
+    });
+    manualWeight = null;  // the weight is now stored in the result
+    lastResultJson = JSON.stringify(result);
+    displayResult(result);
+    $("uploadStatus").textContent = "Food selected. Press \"Add to meal\".";
+  } catch (error) {
+    $("uploadStatus").textContent = error.message;
   }
 }
 
@@ -238,8 +294,14 @@ async function refreshLiveWeight() {
     const data = await api("/weight");
 
     if (data.connected && Number.isFinite(Number(data.weight))) {
+      const previous = liveWeight;
       liveWeight = Number(data.weight);
       $("liveWeight").textContent = liveWeight.toFixed(1);
+      // A photo without a logged portion follows the live scale weight.
+      const result = lastResultJson && JSON.parse(lastResultJson);
+      if (result && !(result.weight_g > 0) && manualWeight === null && previous !== liveWeight) {
+        displayResult(result);
+      }
       $("liveStatus").textContent = "Scale connected";
     } else {
       $("liveWeight").textContent = "—";
@@ -287,7 +349,7 @@ $("identifyButton").onclick = async () => {
     $("uploadStatus").textContent = "Identifying food...";
 
     // Get the latest weight from the scale.
-    const weight = current?.weight_g ?? liveWeight;
+    const weight = effectiveWeight(current);
 
     if (weight === undefined || weight <= 0) {
       throw new Error(
@@ -345,35 +407,37 @@ $("tare").onclick = async () => {
 };
 
 // Manually correct the recognised food.
-$("confirm").onclick = async () => {
+$("confirm").onclick = () => {
   const className = $("foodSelect").value;
-
   if (!className) {
     $("uploadStatus").textContent = "Choose a food from the list first.";
     return;
   }
+  chooseFood(className);
+};
 
-  // Use the manual weight, the measured portion, or the live scale reading.
-  const weight = manualWeight ?? current?.weight_g ?? liveWeight;
-
-  if (!(weight > 0)) {
-    $("uploadStatus").textContent =
-      "Set a weight first: put food on the scale or enter it manually.";
-    return;
-  }
-
+// Identify the food in the latest scale photo (fallback when it wasn't
+// recognised automatically, or to redo it with a corrected weight).
+$("identifyScalePhoto").onclick = async () => {
   try {
-    const result = await api("/select", {
+    $("identifyScalePhoto").disabled = true;
+    $("identifyScaleStatus").textContent = "Identifying food...";
+    const weight = manualWeight ?? null;  // null: weight logged with the photo
+    const result = await api("/photo/latest/identify", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ class_name: className, weight_g: weight })
+      body: JSON.stringify({ weight_g: weight })
     });
-
-    manualWeight = null;  // the weight is now stored in the result
+    manualWeight = null;
+    lastResultJson = JSON.stringify(result);
     displayResult(result);
-    $("uploadStatus").textContent = "Food selected. Press \"Add to meal\".";
+    $("identifyScaleStatus").textContent = result.predictions?.length
+      ? "Tap a guess to use it, then \"Add to meal\" below."
+      : "No food recognised. Choose it from the list below.";
   } catch (error) {
-    $("uploadStatus").textContent = error.message;
+    $("identifyScaleStatus").textContent = error.message;
+  } finally {
+    $("identifyScalePhoto").disabled = false;
   }
 };
 
@@ -385,7 +449,8 @@ $("add").onclick = async () => {
     current.selected_class ||
     current.predictions?.[0]?.class_name;
 
-  if (!className) return;
+  const weight = effectiveWeight(current);
+  if (!className || !(weight > 0)) return;
 
   try {
     await api("/meal/add", {
@@ -393,7 +458,7 @@ $("add").onclick = async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         class_name: className,
-        weight_g: current.weight_g
+        weight_g: weight
       })
     });
 

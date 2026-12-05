@@ -200,3 +200,23 @@ label {
     font-size: 2.8rem;
   }
 }
+/* Top recognition guesses: tap one to use it */
+.guesses {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.guess {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  margin: 0;
+}
+
+.guess.selected {
+  border-color: #2f7d5b;
+  background: #eaf6f0;
+}
