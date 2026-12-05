@@ -15,3 +15,5 @@ runs/
 
 # Latest photo kept by the backend
 backend/captures/
+# ...except the trained food model the backend uses
+!backend/models/best.pt

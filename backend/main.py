@@ -8,8 +8,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .db import init_db, connect
-from .recognition import predict_foods
-from .food_import import import_if_empty
+from .recognition import predict_foods, model_status
+from .food_import import sync_foods
 
 ROOT = Path(__file__).resolve().parent.parent
 # Only the newest photo is kept (overwritten each time); not tracked by git.
@@ -21,7 +21,8 @@ app.mount("/static", StaticFiles(directory=ROOT / "web"), name="static")
 @app.on_event("startup")
 def startup():
     init_db()
-    import_if_empty()  # fresh clone: fill foods from data/foods.csv
+    sync_foods()  # load data/foods.csv (food_id = YOLO class name)
+    print(model_status())
 
 class AddMealRequest(BaseModel):
     class_name: str
