@@ -1,7 +1,14 @@
 from typing import Optional
 from pathlib import Path
+import io
 import shutil
 import tempfile
+from PIL import Image, ImageOps
+try:  # lets the backend read iPhone HEIC photos
+    from pillow_heif import register_heif_opener
+    register_heif_opener()
+except ImportError:
+    pass
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.responses import HTMLResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -14,7 +21,6 @@ from .food_import import sync_foods
 ROOT = Path(__file__).resolve().parent.parent
 # Only the newest photo is kept (overwritten each time); not tracked by git.
 CAPTURES_DIR = Path(__file__).resolve().parent / "captures"
-IMAGE_SUFFIXES = [".jpg", ".jpeg", ".png", ".webp"]
 app = FastAPI(title="AddGram API", version="0.1.0")
 app.mount("/static", StaticFiles(directory=ROOT / "web"), name="static")
 
@@ -108,19 +114,25 @@ async def receive_image(image: UploadFile) -> Path:
     if image.content_type and not image.content_type.startswith("image/"):
         raise HTTPException(400, "Please upload an image file")
 
-    suffix = Path(image.filename or "capture.jpg").suffix.lower()
-    if suffix not in IMAGE_SUFFIXES:
-        raise HTTPException(400, "Supported image formats are JPG, PNG and WEBP")
-
-    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-        shutil.copyfileobj(image.file, tmp)
-        image_path = Path(tmp.name)
+    data = await image.read()
     await image.close()
+    if not data or len(data) > 10 * 1024 * 1024:
+        raise HTTPException(400, "The image is empty" if not data else "Image must be smaller than 10 MB")
 
-    size = image_path.stat().st_size
-    if size == 0 or size > 10 * 1024 * 1024:
-        image_path.unlink(missing_ok=True)
-        raise HTTPException(400, "The image is empty" if size == 0 else "Image must be smaller than 10 MB")
+    # Re-save every upload as a plain RGB JPEG. Photos from phones or the web are
+    # often WebP/AVIF/PNG with a .jpg name, or rotated only by an EXIF tag;
+    # OpenCV inside the model can't read some of those ("Image Read Error").
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            fmt = img.format
+            img = ImageOps.exif_transpose(img).convert("RGB")
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".jpg") as tmp:
+                img.save(tmp, "JPEG", quality=92)
+                image_path = Path(tmp.name)
+    except Exception as exc:
+        print(f"Could not read uploaded image {image.filename}: {exc}")
+        raise HTTPException(400, "Could not read this image. Try a JPG or PNG photo.")
+    print(f"Received {image.filename} ({fmt}, {len(data) // 1024} KB)")
     return image_path
 
 
