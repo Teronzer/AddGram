@@ -52,6 +52,52 @@ def nutrition_for(food, weight_g):
         "fat_g": round(food["fat_g"] * factor, 2),
     }
 
+def per_100g(food):
+    return {"kcal": food["kcal"], "protein_g": food["protein_g"],
+            "carbs_g": food["carbs_g"], "fat_g": food["fat_g"]}
+
+
+def recognize(image_path: Path, weight_g=None, total_weight_g=None, source="upload"):
+    """Run the model on a saved image and store the result as the page's
+    current result. weight_g may be None (photo without a known portion):
+    the guesses still come back, with kcal per 100 g, and the page uses the
+    weight set by hand or the live scale weight instead."""
+    import json
+
+    try:
+        predictions = predict_foods(str(image_path))
+    except Exception as error:
+        raise HTTPException(500, f"Food recognition failed: {error}")
+
+    has_weight = weight_g is not None and weight_g > 0
+    enriched = []
+    for prediction in predictions:
+        food = get_food(prediction["class_name"])
+        if food:
+            enriched.append({
+                **prediction,
+                "display_name": food["display_name"],
+                "state": food["state"],
+                "per_100g": per_100g(food),
+                "nutrition": nutrition_for(food, weight_g) if has_weight else None,
+            })
+
+    result = {
+        "weight_g": round(weight_g, 1) if has_weight else None,
+        "total_weight_g": round(total_weight_g, 1) if total_weight_g is not None else None,
+        "source": source,
+        "predictions": enriched,
+        "selected_class": enriched[0]["class_name"] if enriched else None,
+        "message": "Confirm the prediction or select a food manually.",
+    }
+    with connect() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO app_state(key,value) VALUES('latest',?)",
+            (json.dumps(result),)
+        )
+    return result
+
+
 @app.get("/", response_class=HTMLResponse)
 def home():
     return (ROOT / "web" / "index.html").read_text(encoding="utf-8")
@@ -187,14 +233,31 @@ async def photo_only(
     total_weight_g: Optional[float] = Form(None),
     source: str = Form("pi-manual"),
 ):
-    """Store a photo without recognition or a meal entry
-    (the Pi uses this for a manual photo when the scale is empty)."""
+    """Photo without a known portion weight (the Pi uses this when the scale
+    is empty or not calibrated). The food is still recognized; the page
+    supplies the weight (typed or live) for the calories."""
     image_path = await receive_image(image)
     try:
         info = save_latest_photo(image_path, source, None, total_weight_g)
+        result = recognize(image_path, None, total_weight_g, source)
     finally:
         image_path.unlink(missing_ok=True)
-    return {"saved": True, "photo": info}
+    return {"saved": True, "photo": info, "result": result}
+
+
+class IdentifyRequest(BaseModel):
+    weight_g: Optional[float] = None  # None: use the weight logged with the photo
+
+
+@app.post("/photo/latest/identify")
+def identify_latest_photo(req: IdentifyRequest):
+    """"Identify food" button under the scale photo: run recognition again
+    on the newest stored photo, optionally with a different weight."""
+    info = latest_photo_info()
+    if info is None:
+        raise HTTPException(404, "No photo from the scale yet")
+    weight = req.weight_g if req.weight_g and req.weight_g > 0 else info.get("weight_g")
+    return recognize(CAPTURES_DIR / info["file"], weight, info.get("total_weight_g"), info["source"])
 
 
 # TEMPORARY (testing): lets the web page ask the Pi to take a photo now.
@@ -257,42 +320,9 @@ async def measurement(
     image_path = await receive_image(image)
     try:
         save_latest_photo(image_path, source, weight_g, total_weight_g)
-        predictions = predict_foods(str(image_path))
-    except Exception as error:
-        raise HTTPException(500, f"Food recognition failed: {error}")
+        return recognize(image_path, weight_g, total_weight_g, source)
     finally:
         image_path.unlink(missing_ok=True)
-
-    enriched = []
-
-    for prediction in predictions:
-        food = get_food(prediction["class_name"])
-
-        if food:
-            enriched.append({
-                **prediction,
-                "display_name": food["display_name"],
-                "state": food["state"],
-                "nutrition": nutrition_for(food, weight_g)
-            })
-
-    result = {
-        "weight_g": round(weight_g, 1),
-        "total_weight_g": round(total_weight_g, 1) if total_weight_g is not None else None,
-        "predictions": enriched,
-        "selected_class": enriched[0]["class_name"] if enriched else None,
-        "message": "Confirm the prediction or select a food manually."
-    }
-
-    import json
-
-    with connect() as c:
-        c.execute(
-            "INSERT OR REPLACE INTO app_state(key,value) VALUES('latest',?)",
-            (json.dumps(result),)
-        )
-
-    return result
 
 @app.get("/latest")
 def latest():
@@ -322,13 +352,14 @@ def select_food(req: SelectFoodRequest):
                 result = {"total_weight_g": None, "predictions": [],
                           "message": "Food selected manually."}
             result["weight_g"] = round(req.weight_g, 1)
-        elif result is None:
+        elif result is None or not result.get("weight_g"):
             raise HTTPException(400, "Set a weight first (scale or manual) before choosing a food.")
 
         result["selected_class"] = req.class_name
         result["selected_food"] = {
             "class_name": req.class_name, "display_name": food["display_name"],
-            "state": food["state"], "nutrition": nutrition_for(food, result["weight_g"])
+            "state": food["state"], "per_100g": per_100g(food),
+            "nutrition": nutrition_for(food, result["weight_g"])
         }
         c.execute("INSERT OR REPLACE INTO app_state(key,value) VALUES('latest',?)",
                   (json.dumps(result),))
