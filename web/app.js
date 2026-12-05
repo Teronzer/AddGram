@@ -248,7 +248,7 @@ $("imageInput").onchange = event => {
 
   if (!file) return;
 
-  if (!file.type.startsWith("image/")) {
+  if (file.type && !file.type.startsWith("image/")) {
     $("uploadStatus").textContent = "Please choose an image file.";
     return;
   }

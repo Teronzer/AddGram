@@ -28,6 +28,9 @@ def predict_foods(image_path: str, top_k: int = 3):
         if _model is None:
             _model = YOLO(str(_model_path))
         results = _model.predict(source=image_path, verbose=False)
+        if not results:
+            print(f"Food recognition error: the model could not read {image_path}")
+            return []
         probs = results[0].probs
         if probs is None:
             return []
