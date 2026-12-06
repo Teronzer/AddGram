@@ -61,13 +61,13 @@ The startup code creates three tables:
 - `meals`: a meal/session
 - `meal_items`: confirmed portions added to a meal
 
-Edit `data/foods.csv`. Keep `class_name` exactly the same as the corresponding YOLO class folder name. Nutrition values must be per 100 g and the food state must be explicit (e.g. `rice_cooked`, not just `rice`). Then run:
+Edit `data/foods.csv`. For every food the model can recognize, `food_id` must be exactly the YOLO class name (the dataset folder name, e.g. `sweet_potato`). Put the food state (`raw`, `dry`, `as sold`...; the MVP uses raw values only) in the `state` column. Nutrition values are per 100 g. Foods whose `food_id` is not a model class can still be picked by hand. Then restart the backend, or run:
 
 ```bash
 python scripts/import_foods.py
 ```
 
-The backend also imports the CSV automatically on startup when the foods table is empty (for example right after a fresh clone). Rerun the importer after editing the CSV; it updates matching food rows. Do not mix raw and cooked nutrition values. Verify every value against its cited source (e.g. USDA FoodData Central) before relying on it.
+The backend loads the CSV on every startup: it adds new foods, updates changed ones and removes foods no longer in the CSV (unless a logged meal still uses them). Do not mix raw and cooked nutrition values. Verify every value against its cited source (e.g. USDA FoodData Central) before relying on it.
 
 ## 5. Start the backend
 
@@ -164,7 +164,7 @@ If your installed Ultralytics version does not recognise the model name, update 
 
 ## 7. Connect the trained model to the backend
 
-The backend looks for `backend/models/best.pt`. Set the optional environment variable `ADDGRAM_MODEL` to another path if needed.
+The trained model is committed at `backend/models/best.pt` (classes: banana, carrot, egg, minced_beef, onion, orange, penne, rice, shrimp, sweet_potato, tomato). On startup the backend prints the classes it loaded. To use a newly trained model, replace that file and add any new class names to `data/foods.csv`. Set the optional environment variable `ADDGRAM_MODEL` to use another path.
 
 When a Pi image arrives:
 1. `/measurement` saves the image temporarily.
@@ -202,6 +202,8 @@ python3 pi_agent.py --simulate   # no hardware
 ```
 
 `calibrate.py` saves `calibration.json` next to the adapter. `pi_agent.py` auto-tares at startup (keep only the top plate on the scale), so the plate's weight is cancelled out. A photo is taken when food is added: the weight must be stable for 3 readings and at least 10 g above the baseline (what was already on the scale). Only the added portion is sent as `weight_g` (e.g. 90 g pasta, then 20 g tomatoes on top = entries of 90 g and 20 g); the whole scale reading goes along as `total_weight_g`. Removing food never creates an entry, it only lowers the baseline, and emptying the scale (below 5 g) resets it to 0. Without a calibration file, auto photos stay off.
+
+The newest photo (from the Pi or uploaded on the page) is kept in `backend/captures/` and shown on the page under "Last scale photo" (`GET /photo/latest`). The orange "Take photo now (temporary test)" button sends a `photo` command; the Pi then takes a photo at once and logs the food added since the baseline, or the whole scale total if nothing new was added. With an empty scale it only saves the photo, with no meal entry. This button is for testing and will be removed in the final cleanup.
 
 ## 9. End-to-end test without hardware
 
